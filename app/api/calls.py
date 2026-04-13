@@ -1,9 +1,20 @@
+"""
+Call webhook endpoints.
+
+All four endpoints are Twilio webhook targets. They receive form-encoded
+POST bodies from Twilio and return TwiML (application/xml).
+
+Dependency chain per request:
+  require_twilio_signature  →  validated (or skipped in dev)
+  get_db                    →  async DB session
+"""
 import asyncio
 import logging
 import time
-from typing import Annotated
+from datetime import datetime, timezone
 
-from fastapi import APIRouter, Depends, Form, Query, Request, Response
+from fastapi import APIRouter, Depends, Query, Request, Response
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.db import get_db
@@ -21,6 +32,7 @@ from app.services.conversation import (
     mark_lead_captured,
 )
 from app.services.llm import get_llm_response
+from app.services.twilio_auth import require_twilio_signature
 from app.services.twilio_voice import (
     twiml_gather,
     twiml_greeting,
@@ -29,13 +41,51 @@ from app.services.twilio_voice import (
 )
 
 logger = logging.getLogger(__name__)
-router = APIRouter(prefix="/call", tags=["calls"])
+router = APIRouter(
+    prefix="/call",
+    tags=["calls"],
+    dependencies=[Depends(require_twilio_signature)],
+)
 
-TWIML_CONTENT_TYPE = "application/xml"
+_TWIML = "application/xml"
+_GENERIC_ERROR = (
+    "<Response><Say>Sorry, something went wrong. Please try again later."
+    "</Say><Hangup/></Response>"
+)
 
 
-def xml_response(twiml: str) -> Response:
-    return Response(content=twiml, media_type=TWIML_CONTENT_TYPE)
+def _xml(twiml: str) -> Response:
+    return Response(content=twiml, media_type=_TWIML)
+
+
+async def _get_call(db: AsyncSession, call_sid: str) -> Call | None:
+    """Fetch a Call row by Twilio CallSid. Returns None if not found."""
+    result = await db.execute(select(Call).where(Call.twilio_call_sid == call_sid))
+    return result.scalar_one_or_none()
+
+
+async def _persist_turn(
+    db: AsyncSession,
+    call_id: str,
+    turn_index: int,
+    role: str,
+    text: str,
+    intent: str | None = None,
+    latency_ms: int | None = None,
+) -> None:
+    """Write a single Turn row. Logs and swallows DB errors — never crashes a call."""
+    try:
+        db.add(Turn(
+            call_id=call_id,
+            turn_index=turn_index,
+            role=role,
+            text=text,
+            intent=intent,
+            latency_ms=latency_ms,
+        ))
+        await db.commit()
+    except Exception as exc:
+        logger.exception("DB turn write failed (call continues): %s", exc)
 
 
 # ── /call/inbound ─────────────────────────────────────────────────────────────
@@ -43,12 +93,12 @@ def xml_response(twiml: str) -> Response:
 @router.post("/inbound")
 async def inbound(
     request: Request,
-    client_id: str = Query(..., description="Client identifier from Twilio number config"),
+    client_id: str = Query(..., description="Client identifier mapped to this Twilio number"),
     db: AsyncSession = Depends(get_db),
 ):
     """
     Entry point for all inbound calls.
-    Twilio hits this URL when a caller dials the number.
+    Twilio hits this URL when a caller dials the assigned number.
     """
     form = await request.form()
     payload = TwilioInbound(
@@ -57,29 +107,35 @@ async def inbound(
         To=form.get("To", ""),
         CallStatus=form.get("CallStatus", ""),
     )
+    log = f"[{client_id}/{payload.CallSid}]"
+    logger.info("%s Inbound call from %s", log, payload.From)
 
     config = load_client_config(client_id)
     if config is None:
-        logger.error("Unknown client_id on inbound: %s", client_id)
-        fallback = "<Response><Say>This number is not configured. Goodbye.</Say><Hangup/></Response>"
-        return xml_response(fallback)
+        logger.error("%s Unknown client_id — rejecting call", log)
+        return _xml(
+            "<Response><Say>This number is not currently configured. Goodbye.</Say>"
+            "<Hangup/></Response>"
+        )
 
-    # Persist call record
-    call = Call(
-        client_id=client_id,
-        twilio_call_sid=payload.CallSid,
-        caller_number=payload.From,
-        status="active",
-    )
-    db.add(call)
-    await db.commit()
+    try:
+        call = Call(
+            client_id=client_id,
+            twilio_call_sid=payload.CallSid,
+            caller_number=payload.From,
+            status="active",
+        )
+        db.add(call)
+        await db.commit()
+    except Exception as exc:
+        logger.exception("%s Failed to persist call record: %s", log, exc)
+        # Continue — don't reject the caller over a DB write failure
 
-    # Initialize in-memory conversation state
     init_conversation(payload.CallSid, client_id, config.greeting)
 
     gather_url = str(request.url_for("gather")) + f"?client_id={client_id}"
-    twiml = twiml_greeting(config, gather_url)
-    return xml_response(twiml)
+    logger.info("%s Returning greeting TwiML", log)
+    return _xml(twiml_greeting(config, gather_url))
 
 
 # ── /call/gather ──────────────────────────────────────────────────────────────
@@ -92,7 +148,7 @@ async def gather(
 ):
     """
     Handles STT result from Twilio <Gather>.
-    Runs LLM, determines intent, and returns next TwiML action.
+    Runs LLM, routes by intent, returns next TwiML action.
     """
     form = await request.form()
     payload = TwilioGather(
@@ -102,101 +158,87 @@ async def gather(
         SpeechResult=form.get("SpeechResult", ""),
         Confidence=form.get("Confidence", "0"),
     )
+    log = f"[{client_id}/{payload.CallSid}]"
 
     config = load_client_config(client_id)
     state = get_state(payload.CallSid)
 
     if config is None or state is None:
-        return xml_response(
-            "<Response><Say>Sorry, something went wrong. Goodbye.</Say><Hangup/></Response>"
-        )
+        logger.error("%s Missing config or state on gather — returning error TwiML", log)
+        return _xml(_GENERIC_ERROR)
 
     gather_url = str(request.url_for("gather")) + f"?client_id={client_id}"
     speech = payload.SpeechResult.strip()
     confidence = float(payload.Confidence or 0)
 
-    # ── STT failure: empty or very low confidence ──────────────────────────
+    logger.info(
+        "%s Gather received: confidence=%.2f speech_len=%d",
+        log, confidence, len(speech),
+    )
+
+    # ── STT failure: empty or low confidence ─────────────────────────────────
     if not speech or confidence < 0.4:
         state.turn_count += 1
+        logger.warning("%s STT failure (turn %d): empty=%s conf=%.2f", log, state.turn_count, not speech, confidence)
         if state.turn_count >= 2:
-            # Second failure — hand off rather than loop
+            logger.warning("%s Two consecutive STT failures — triggering handoff", log)
             mark_handoff(payload.CallSid)
-            return xml_response(twiml_transfer(config, config.handoff_phrase))
-        return xml_response(
-            twiml_gather(
-                config,
-                "I'm sorry, I didn't catch that. Could you repeat?",
-                gather_url,
-                reprompt=False,
-            )
-        )
+            return _xml(twiml_transfer(config, config.handoff_phrase))
+        return _xml(twiml_gather(
+            config,
+            "I'm sorry, I didn't catch that. Could you repeat?",
+            gather_url,
+        ))
 
-    # ── Max turns guard ────────────────────────────────────────────────────
+    # ── Max turns guard ───────────────────────────────────────────────────────
     if state.turn_count >= config.max_turns:
-        mark_handoff(payload.CallSid)
-        return xml_response(
-            twiml_say_and_hangup(
-                config,
-                "I'll have someone from our team follow up with you shortly. Thank you for calling.",
-            )
-        )
+        logger.info("%s Max turns (%d) reached — ending call", log, config.max_turns)
+        return _xml(twiml_say_and_hangup(
+            config,
+            "I'll have someone from our team follow up with you shortly. Thank you for calling.",
+        ))
 
-    # ── Log user turn ──────────────────────────────────────────────────────
-    turn_index = add_turn(payload.CallSid, "user", speech)
-    db.add(Turn(
-        call_id=_get_call_id_sync(db, payload.CallSid),  # resolved below
-        turn_index=turn_index,
-        role="user",
-        text=speech,
-    ))
+    # ── Persist user turn ─────────────────────────────────────────────────────
+    user_turn_index = add_turn(payload.CallSid, "user", speech)
+    call = await _get_call(db, payload.CallSid)
+    if call:
+        await _persist_turn(db, call.id, user_turn_index, "user", speech)
 
-    # ── LLM call ───────────────────────────────────────────────────────────
+    # ── LLM call ──────────────────────────────────────────────────────────────
     system_prompt = build_system_prompt(config)
     history = get_history(payload.CallSid)
     t0 = time.monotonic()
-    llm_result = await get_llm_response(system_prompt, history)
+    llm_result = await get_llm_response(
+        system_prompt, history, call_sid=payload.CallSid, client_id=client_id
+    )
     latency_ms = int((time.monotonic() - t0) * 1000)
+    logger.info("%s LLM latency=%dms intent=%s", log, latency_ms, llm_result.intent)
 
-    # ── Log assistant turn ─────────────────────────────────────────────────
-    assistant_index = add_turn(payload.CallSid, "assistant", llm_result.response_text)
+    # ── Persist assistant turn ────────────────────────────────────────────────
+    assistant_turn_index = add_turn(payload.CallSid, "assistant", llm_result.response_text)
+    if call:
+        await _persist_turn(
+            db, call.id, assistant_turn_index, "assistant",
+            llm_result.response_text, llm_result.intent, latency_ms,
+        )
 
-    # Persist both turns (best-effort — don't crash call on DB error)
-    try:
-        call = await _get_call(db, payload.CallSid)
-        if call:
-            db.add(Turn(
-                call_id=call.id,
-                turn_index=turn_index,
-                role="user",
-                text=speech,
-            ))
-            db.add(Turn(
-                call_id=call.id,
-                turn_index=assistant_index,
-                role="assistant",
-                text=llm_result.response_text,
-                intent=llm_result.intent,
-                latency_ms=latency_ms,
-            ))
-            await db.commit()
-    except Exception as exc:
-        logger.exception("DB write failed for turn (call continues): %s", exc)
-
-    # ── Intent routing ─────────────────────────────────────────────────────
+    # ── Intent routing ────────────────────────────────────────────────────────
     intent = llm_result.intent
 
     if intent == "handoff":
+        logger.info("%s Handoff triggered by LLM", log)
         mark_handoff(payload.CallSid)
-        return xml_response(twiml_transfer(config, llm_result.response_text))
+        return _xml(twiml_transfer(config, llm_result.response_text))
 
     if intent == "goodbye":
-        return xml_response(twiml_say_and_hangup(config, llm_result.response_text))
+        logger.info("%s Goodbye intent — ending call", log)
+        return _xml(twiml_say_and_hangup(config, llm_result.response_text))
 
     if intent == "lead_capture" and llm_result.lead_data:
+        logger.info("%s Lead capture intent — persisting lead data", log)
         mark_lead_captured(payload.CallSid)
-        try:
-            call = await _get_call(db, payload.CallSid)
-            if call:
+        if call:
+            try:
                 lead = Lead(
                     call_id=call.id,
                     client_id=client_id,
@@ -208,13 +250,10 @@ async def gather(
                 db.add(lead)
                 call.lead_captured = True
                 await db.commit()
-        except Exception as exc:
-            logger.exception("Lead capture DB write failed: %s", exc)
+            except Exception as exc:
+                logger.exception("%s Lead DB write failed (call continues): %s", log, exc)
 
-    # Default: continue conversation
-    return xml_response(
-        twiml_gather(config, llm_result.response_text, gather_url)
-    )
+    return _xml(twiml_gather(config, llm_result.response_text, gather_url))
 
 
 # ── /call/status ──────────────────────────────────────────────────────────────
@@ -226,8 +265,8 @@ async def status(
     db: AsyncSession = Depends(get_db),
 ):
     """
-    Twilio status callback — fires when a call ends.
-    Updates call record and triggers n8n webhook.
+    Twilio status callback — fires when a call ends for any reason.
+    Updates call record and triggers n8n webhook non-blocking.
     """
     form = await request.form()
     payload = TwilioStatus(
@@ -235,27 +274,33 @@ async def status(
         CallStatus=form.get("CallStatus", ""),
         From=form.get("From", ""),
     )
+    log = f"[{client_id}/{payload.CallSid}]"
+    logger.info("%s Status callback: %s", log, payload.CallStatus)
 
+    final_status = (
+        "failed"
+        if payload.CallStatus in ("failed", "busy", "no-answer", "canceled")
+        else "completed"
+    )
+
+    state = cleanup(payload.CallSid)
     config = load_client_config(client_id)
-    state = cleanup(payload.CallSid)  # remove from memory
-
-    final_status = "completed"
-    if payload.CallStatus in ("failed", "busy", "no-answer", "canceled"):
-        final_status = "failed"
 
     call = await _get_call(db, payload.CallSid)
     if call:
-        from datetime import datetime, timezone
-        call.status = final_status
-        call.ended_at = datetime.now(timezone.utc)
-        if state:
-            call.handoff_triggered = state.handoff_triggered
-            call.lead_captured = state.lead_captured
-        await db.commit()
+        try:
+            call.status = final_status
+            call.ended_at = datetime.now(timezone.utc)
+            if state:
+                call.handoff_triggered = state.handoff_triggered
+                call.lead_captured = state.lead_captured
+            await db.commit()
+        except Exception as exc:
+            logger.exception("%s Failed to update call status in DB: %s", log, exc)
 
-    # Fire n8n webhook (non-blocking)
-    if config and state:
-        payload_data = build_call_summary_payload(
+    # Fire n8n webhook — create_task so we return 204 immediately
+    if config and state and config.n8n_webhook_url:
+        webhook_payload = build_call_summary_payload(
             call_id=call.id if call else payload.CallSid,
             client_id=client_id,
             caller_number=payload.From,
@@ -264,13 +309,8 @@ async def status(
             handoff_triggered=state.handoff_triggered,
             status=final_status,
         )
-        asyncio.create_task(
-            fire_n8n_webhook(config.n8n_webhook_url, payload_data)
-        )
-        if call and not config.n8n_webhook_url:
-            pass  # nothing to fire
-        elif call and config.n8n_webhook_url:
-            pass  # task already created above
+        asyncio.create_task(fire_n8n_webhook(config.n8n_webhook_url, webhook_payload))
+        logger.info("%s n8n webhook task queued", log)
 
     return Response(content="", status_code=204)
 
@@ -283,25 +323,15 @@ async def transfer(
     client_id: str = Query(...),
 ):
     """
-    Manual transfer endpoint — can be called mid-call to immediately
-    route the caller to a human. Returns transfer TwiML.
+    On-demand transfer endpoint. Returns handoff TwiML immediately.
+    Can be triggered mid-call by external systems (e.g. a supervisor dashboard).
     """
+    log = f"[{client_id}]"
     config = load_client_config(client_id)
     if config is None:
-        return xml_response(
+        logger.error("%s Transfer requested but client config not found", log)
+        return _xml(
             "<Response><Say>Transfer unavailable. Goodbye.</Say><Hangup/></Response>"
         )
-    return xml_response(twiml_transfer(config, config.handoff_phrase))
-
-
-# ── Helpers ───────────────────────────────────────────────────────────────────
-
-async def _get_call(db: AsyncSession, call_sid: str) -> Call | None:
-    from sqlalchemy import select
-    result = await db.execute(select(Call).where(Call.twilio_call_sid == call_sid))
-    return result.scalar_one_or_none()
-
-
-def _get_call_id_sync(db: AsyncSession, call_sid: str) -> str:
-    # Placeholder — actual ID resolved in async context above
-    return call_sid
+    logger.info("%s Manual transfer triggered", log)
+    return _xml(twiml_transfer(config, config.handoff_phrase))
