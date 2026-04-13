@@ -178,9 +178,12 @@ async def gather(
 
     # ── STT failure: empty or low confidence ─────────────────────────────────
     if not speech or confidence < 0.4:
-        state.turn_count += 1
-        logger.warning("%s STT failure (turn %d): empty=%s conf=%.2f", log, state.turn_count, not speech, confidence)
-        if state.turn_count >= 2:
+        state.consecutive_stt_failures += 1
+        logger.warning(
+            "%s STT failure #%d: empty=%s conf=%.2f",
+            log, state.consecutive_stt_failures, not speech, confidence,
+        )
+        if state.consecutive_stt_failures >= 2:
             logger.warning("%s Two consecutive STT failures — triggering handoff", log)
             mark_handoff(payload.CallSid)
             return _xml(twiml_transfer(config, config.handoff_phrase))
@@ -189,6 +192,9 @@ async def gather(
             "I'm sorry, I didn't catch that. Could you repeat?",
             gather_url,
         ))
+
+    # Good STT — reset consecutive failure counter
+    state.consecutive_stt_failures = 0
 
     # ── Max turns guard ───────────────────────────────────────────────────────
     if state.turn_count >= config.max_turns:

@@ -13,6 +13,7 @@ class ConversationState:
     call_sid: str
     client_id: str
     turn_count: int = 0
+    consecutive_stt_failures: int = 0  # reset to 0 on any successful STT result
     handoff_triggered: bool = False
     lead_captured: bool = False
     history: list[dict] = field(default_factory=list)

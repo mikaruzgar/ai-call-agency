@@ -46,11 +46,17 @@ SAFE_INTENTS = {"faq", "lead_capture", "handoff", "goodbye", "unknown"}
 def parse_llm_response(raw: str) -> LLMResponse | None:
     """
     Parse and validate LLM JSON output.
+    Strips markdown code fences if present (Claude sometimes wraps JSON in ```json```).
     Returns None if the response cannot be safely parsed.
     """
-    import json
+    import json, re
+    text = raw.strip()
+    # Strip ```json ... ``` or ``` ... ``` fences
+    text = re.sub(r"^```(?:json)?\s*", "", text)
+    text = re.sub(r"\s*```$", "", text)
+    text = text.strip()
     try:
-        data = json.loads(raw)
+        data = json.loads(text)
         parsed = LLMResponse(**data)
         if parsed.intent not in SAFE_INTENTS:
             parsed.intent = "unknown"

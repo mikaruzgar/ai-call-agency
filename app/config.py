@@ -12,7 +12,7 @@ class Settings(BaseSettings):
     n8n_base_url: str = ""
     clients_dir: str = "./clients"
     env: str = "development"
-    llm_model: str = "claude-3-5-haiku-latest"
+    llm_model: str = "claude-haiku-4-5-20251001"
     llm_timeout: int = 6
 
     @property
