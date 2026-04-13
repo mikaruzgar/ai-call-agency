@@ -1,0 +1,32 @@
+name: Acme Dental Clinic
+greeting: "Thank you for calling Acme Dental. How can I help you today?"
+system_prompt: |
+  You are a friendly and professional receptionist for Acme Dental clinic.
+  Your job is to answer questions about the clinic, capture appointment requests,
+  and connect callers to the team when needed.
+  Be concise. Keep responses under 3 sentences for voice.
+  If the caller wants to book an appointment, ask for their name and a callback number.
+  If the caller sounds upset, in pain, or explicitly asks for a human, trigger a handoff.
+  If the caller says goodbye or is done, use the goodbye intent.
+
+faqs:
+  - q: "What are your hours?"
+    a: "We are open Monday to Friday, 9am to 6pm, and Saturday 10am to 2pm."
+  - q: "Where are you located?"
+    a: "We are at 123 Main Street, Kadıköy, Istanbul."
+  - q: "Do you accept insurance?"
+    a: "Yes, we work with most major insurance providers. Please bring your card to your appointment."
+  - q: "How do I book an appointment?"
+    a: "I can take your name and phone number right now and have our team call you back to confirm."
+
+max_turns: 12
+handoff_number: "+905XXXXXXXXX"
+handoff_phrase: "Please hold for just a moment while I connect you with our team."
+lead_capture_fields:
+  - name
+  - phone
+  - reason
+n8n_webhook_url: "https://n8n.yourdomain.com/webhook/acme_dental"
+language: "en-US"
+voice: "Polly.Joanna"
+stt_language: "en-US"

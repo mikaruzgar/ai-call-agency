@@ -1,0 +1,12 @@
+fastapi>=0.115
+uvicorn[standard]>=0.30
+python-dotenv>=1.0
+pydantic>=2.10
+pydantic-settings>=2.7
+sqlalchemy>=2.0
+aiosqlite>=0.20          # SQLite async driver for local dev
+asyncpg>=0.30            # Postgres async driver for production
+pyyaml>=6.0
+openai>=1.30
+twilio>=9.0
+httpx>=0.28
