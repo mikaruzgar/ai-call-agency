@@ -6,13 +6,13 @@ class Settings(BaseSettings):
     model_config = SettingsConfigDict(env_file=".env", extra="ignore")
 
     database_url: str = "sqlite+aiosqlite:///./calls.db"
-    openai_api_key: str
+    anthropic_api_key: str
     twilio_account_sid: str = ""
     twilio_auth_token: str = ""
     n8n_base_url: str = ""
     clients_dir: str = "./clients"
     env: str = "development"
-    llm_model: str = "gpt-4o-mini"
+    llm_model: str = "claude-3-5-haiku-latest"
     llm_timeout: int = 6
 
     @property

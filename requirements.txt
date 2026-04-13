@@ -7,6 +7,6 @@ sqlalchemy>=2.0
 aiosqlite>=0.20          # SQLite async driver for local dev
 asyncpg>=0.30            # Postgres async driver for production
 pyyaml>=6.0
-openai>=1.30
+anthropic>=0.40
 twilio>=9.0
 httpx>=0.28

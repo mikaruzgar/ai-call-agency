@@ -1,14 +1,14 @@
 import asyncio
 import logging
 
-from openai import AsyncOpenAI
+import anthropic
 
 from app.config import get_settings
 from app.schemas import LLMResponse, parse_llm_response
 
 logger = logging.getLogger(__name__)
 
-_client: AsyncOpenAI | None = None
+_client: anthropic.AsyncAnthropic | None = None
 
 FALLBACK_RESPONSE = LLMResponse(
     response_text=(
@@ -23,11 +23,11 @@ FALLBACK_RESPONSE = LLMResponse(
 MAX_RESPONSE_CHARS = 800
 
 
-def get_openai_client() -> AsyncOpenAI:
+def get_anthropic_client() -> anthropic.AsyncAnthropic:
     global _client
     if _client is None:
         settings = get_settings()
-        _client = AsyncOpenAI(api_key=settings.openai_api_key)
+        _client = anthropic.AsyncAnthropic(api_key=settings.anthropic_api_key)
     return _client
 
 
@@ -38,33 +38,44 @@ async def get_llm_response(
     client_id: str = "",
 ) -> LLMResponse:
     """
-    Send conversation history to LLM and return a validated LLMResponse.
+    Send conversation history to Claude and return a validated LLMResponse.
     Falls back to a handoff response on timeout, API error, or parse failure.
     Never raises.
+
+    Anthropic note: system prompt is passed as the top-level `system` param,
+    not as a message. History must contain only user/assistant roles.
     """
     settings = get_settings()
-    client = get_openai_client()
+    client = get_anthropic_client()
     log_ctx = f"[{client_id}/{call_sid}]"
 
-    messages = [{"role": "system", "content": system_prompt}] + history
+    # Anthropic requires alternating user/assistant turns and rejects empty history.
+    # If history is somehow empty, send a minimal bootstrap user message.
+    messages = history if history else [{"role": "user", "content": "Hello"}]
 
     try:
         async with asyncio.timeout(settings.llm_timeout):
-            completion = await client.chat.completions.create(
+            response = await client.messages.create(
                 model=settings.llm_model,
+                system=system_prompt,
                 messages=messages,
-                response_format={"type": "json_object"},
-                temperature=0.3,
                 max_tokens=512,
+                temperature=0.3,
             )
     except TimeoutError:
         logger.error("%s LLM timeout after %ds — using fallback", log_ctx, settings.llm_timeout)
         return FALLBACK_RESPONSE
+    except anthropic.APIStatusError as exc:
+        logger.error("%s Anthropic API error %d: %s — using fallback", log_ctx, exc.status_code, exc.message)
+        return FALLBACK_RESPONSE
     except Exception as exc:
-        logger.exception("%s LLM API error: %s — using fallback", log_ctx, exc)
+        logger.exception("%s LLM call failed: %s — using fallback", log_ctx, exc)
         return FALLBACK_RESPONSE
 
-    raw = (completion.choices[0].message.content or "").strip()
+    # Extract text from the first content block
+    raw = ""
+    if response.content and hasattr(response.content[0], "text"):
+        raw = response.content[0].text.strip()
 
     if not raw:
         logger.error("%s LLM returned empty content — using fallback", log_ctx)
@@ -73,15 +84,9 @@ async def get_llm_response(
     parsed = parse_llm_response(raw)
 
     if parsed is None:
-        # Log full raw output (up to 500 chars) for debugging without crashing
-        logger.error(
-            "%s LLM response failed validation. raw=%s",
-            log_ctx,
-            raw[:500],
-        )
+        logger.error("%s LLM response failed validation. raw=%s", log_ctx, raw[:500])
         return FALLBACK_RESPONSE
 
-    # Guard: truncate response_text if the LLM went overboard
     if len(parsed.response_text) > MAX_RESPONSE_CHARS:
         logger.warning(
             "%s LLM response_text truncated from %d chars",
@@ -91,9 +96,10 @@ async def get_llm_response(
         parsed.response_text = parsed.response_text[:MAX_RESPONSE_CHARS]
 
     logger.info(
-        "%s LLM intent=%s response_len=%d",
+        "%s LLM intent=%s response_len=%d model=%s",
         log_ctx,
         parsed.intent,
         len(parsed.response_text),
+        response.model,
     )
     return parsed
