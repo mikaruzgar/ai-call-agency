@@ -7,16 +7,31 @@ POST bodies from Twilio and return TwiML (application/xml).
 Dependency chain per request:
   require_twilio_signature  →  validated (or skipped in dev)
   get_db                    →  async DB session
+
+client_id safety
+─────────────────
+client_id is a URL query parameter that maps directly to a YAML file path.
+It is validated against a strict allowlist regex before any file access.
+Values outside [a-z0-9_]{1..50} are rejected with a safe TwiML error message.
+
+Absolute callback URLs
+──────────────────────
+TwiML must contain absolute URLs for Twilio to POST back to.
+Behind Railway / Render, request.url is the internal address.
+We use settings.base_url (public-facing URL) when building callback URLs.
+Falls back to request.base_url (works for local dev / ngrok).
 """
 import asyncio
 import logging
+import re
 import time
 from datetime import datetime, timezone
 
-from fastapi import APIRouter, Depends, Query, Request, Response
+from fastapi import APIRouter, BackgroundTasks, Depends, Query, Request, Response
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.config import get_settings
 from app.db import get_db
 from app.models import Call, Lead, Turn
 from app.schemas import TwilioGather, TwilioInbound, TwilioStatus
@@ -52,10 +67,36 @@ _GENERIC_ERROR = (
     "<Response><Say>Sorry, something went wrong. Please try again later."
     "</Say><Hangup/></Response>"
 )
+_UNCONFIGURED = (
+    "<Response><Say>This number is not currently configured. Goodbye.</Say>"
+    "<Hangup/></Response>"
+)
+
+# Allowlist: lowercase letters, digits, underscores, 1–50 chars.
+# Prevents path traversal (e.g. client_id=../../../etc/passwd).
+_CLIENT_ID_RE = re.compile(r"^[a-z0-9_]{1,50}$")
 
 
 def _xml(twiml: str) -> Response:
     return Response(content=twiml, media_type=_TWIML)
+
+
+def _is_valid_client_id(client_id: str) -> bool:
+    return bool(_CLIENT_ID_RE.match(client_id))
+
+
+def _gather_url(request: Request, client_id: str) -> str:
+    """
+    Build the absolute URL for the /call/gather Twilio callback.
+
+    Prefers BASE_URL (settings) → falls back to request.base_url.
+    request.base_url is the scheme+host of the incoming request, which is
+    correct for local dev and ngrok but wrong behind Railway/Render without
+    BASE_URL configured.
+    """
+    settings = get_settings()
+    base = settings.base_url.rstrip("/") if settings.base_url else str(request.base_url).rstrip("/")
+    return f"{base}/call/gather?client_id={client_id}"
 
 
 async def _get_call(db: AsyncSession, call_sid: str) -> Call | None:
@@ -100,6 +141,11 @@ async def inbound(
     Entry point for all inbound calls.
     Twilio hits this URL when a caller dials the assigned number.
     """
+    # Validate client_id before any file access
+    if not _is_valid_client_id(client_id):
+        logger.warning("Rejected invalid client_id format: %r", client_id[:100])
+        return _xml(_UNCONFIGURED)
+
     form = await request.form()
     payload = TwilioInbound(
         CallSid=form.get("CallSid", ""),
@@ -113,10 +159,7 @@ async def inbound(
     config = load_client_config(client_id)
     if config is None:
         logger.error("%s Unknown client_id — rejecting call", log)
-        return _xml(
-            "<Response><Say>This number is not currently configured. Goodbye.</Say>"
-            "<Hangup/></Response>"
-        )
+        return _xml(_UNCONFIGURED)
 
     try:
         call = Call(
@@ -133,8 +176,8 @@ async def inbound(
 
     init_conversation(payload.CallSid, client_id, config.greeting)
 
-    gather_url = str(request.url_for("gather")) + f"?client_id={client_id}"
-    logger.info("%s Returning greeting TwiML", log)
+    gather_url = _gather_url(request, client_id)
+    logger.info("%s Returning greeting TwiML (gather_url=%s)", log, gather_url)
     return _xml(twiml_greeting(config, gather_url))
 
 
@@ -150,6 +193,10 @@ async def gather(
     Handles STT result from Twilio <Gather>.
     Runs LLM, routes by intent, returns next TwiML action.
     """
+    if not _is_valid_client_id(client_id):
+        logger.warning("Rejected invalid client_id on gather: %r", client_id[:100])
+        return _xml(_GENERIC_ERROR)
+
     form = await request.form()
     payload = TwilioGather(
         CallSid=form.get("CallSid", ""),
@@ -167,9 +214,13 @@ async def gather(
         logger.error("%s Missing config or state on gather — returning error TwiML", log)
         return _xml(_GENERIC_ERROR)
 
-    gather_url = str(request.url_for("gather")) + f"?client_id={client_id}"
+    gather_url = _gather_url(request, client_id)
     speech = payload.SpeechResult.strip()
-    confidence = float(payload.Confidence or 0)
+
+    try:
+        confidence = float(payload.Confidence or 0)
+    except ValueError:
+        confidence = 0.0
 
     logger.info(
         "%s Gather received: confidence=%.2f speech_len=%d",
@@ -187,11 +238,7 @@ async def gather(
             logger.warning("%s Two consecutive STT failures — triggering handoff", log)
             mark_handoff(payload.CallSid)
             return _xml(twiml_transfer(config, config.handoff_phrase))
-        return _xml(twiml_gather(
-            config,
-            "I'm sorry, I didn't catch that. Could you repeat?",
-            gather_url,
-        ))
+        return _xml(twiml_gather(config, config.retry_message, gather_url))
 
     # Good STT — reset consecutive failure counter
     state.consecutive_stt_failures = 0
@@ -199,10 +246,7 @@ async def gather(
     # ── Max turns guard ───────────────────────────────────────────────────────
     if state.turn_count >= config.max_turns:
         logger.info("%s Max turns (%d) reached — ending call", log, config.max_turns)
-        return _xml(twiml_say_and_hangup(
-            config,
-            "I'll have someone from our team follow up with you shortly. Thank you for calling.",
-        ))
+        return _xml(twiml_say_and_hangup(config, config.max_turns_message))
 
     # ── Persist user turn ─────────────────────────────────────────────────────
     user_turn_index = add_turn(payload.CallSid, "user", speech)
@@ -215,7 +259,11 @@ async def gather(
     history = get_history(payload.CallSid)
     t0 = time.monotonic()
     llm_result = await get_llm_response(
-        system_prompt, history, call_sid=payload.CallSid, client_id=client_id
+        system_prompt,
+        history,
+        call_sid=payload.CallSid,
+        client_id=client_id,
+        fallback_text=config.fallback_message,
     )
     latency_ms = int((time.monotonic() - t0) * 1000)
     logger.info("%s LLM latency=%dms intent=%s", log, latency_ms, llm_result.intent)
@@ -267,13 +315,18 @@ async def gather(
 @router.post("/status")
 async def status(
     request: Request,
+    background_tasks: BackgroundTasks,
     client_id: str = Query(...),
     db: AsyncSession = Depends(get_db),
 ):
     """
     Twilio status callback — fires when a call ends for any reason.
-    Updates call record and triggers n8n webhook non-blocking.
+    Updates call record and triggers n8n webhook as a background task.
     """
+    if not _is_valid_client_id(client_id):
+        logger.warning("Rejected invalid client_id on status: %r", client_id[:100])
+        return Response(content="", status_code=204)
+
     form = await request.form()
     payload = TwilioStatus(
         CallSid=form.get("CallSid", ""),
@@ -304,7 +357,8 @@ async def status(
         except Exception as exc:
             logger.exception("%s Failed to update call status in DB: %s", log, exc)
 
-    # Fire n8n webhook — create_task so we return 204 immediately
+    # Fire n8n webhook via BackgroundTasks — guaranteed to run before response
+    # is fully sent; not subject to garbage collection like asyncio.create_task.
     if config and state and config.n8n_webhook_url:
         webhook_payload = build_call_summary_payload(
             call_id=call.id if call else payload.CallSid,
@@ -315,8 +369,8 @@ async def status(
             handoff_triggered=state.handoff_triggered,
             status=final_status,
         )
-        asyncio.create_task(fire_n8n_webhook(config.n8n_webhook_url, webhook_payload))
-        logger.info("%s n8n webhook task queued", log)
+        background_tasks.add_task(fire_n8n_webhook, config.n8n_webhook_url, webhook_payload)
+        logger.info("%s n8n webhook queued as background task", log)
 
     return Response(content="", status_code=204)
 
@@ -332,6 +386,10 @@ async def transfer(
     On-demand transfer endpoint. Returns handoff TwiML immediately.
     Can be triggered mid-call by external systems (e.g. a supervisor dashboard).
     """
+    if not _is_valid_client_id(client_id):
+        logger.warning("Rejected invalid client_id on transfer: %r", client_id[:100])
+        return _xml(_UNCONFIGURED)
+
     log = f"[{client_id}]"
     config = load_client_config(client_id)
     if config is None:

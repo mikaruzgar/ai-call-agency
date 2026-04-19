@@ -1,0 +1,154 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+@import url('https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800&display=swap');
+
+:root {
+  --navy: #0A1628;
+  --navy-light: #0D1F3C;
+  --navy-deep: #060F1E;
+  --blue: #0066FF;
+  --blue-glow: #0080FF;
+  --ink-primary: #E8F0FF;
+  --ink-secondary: #8BA3CC;
+  --ink-muted: #4A6080;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+html {
+  scroll-behavior: smooth;
+}
+
+body {
+  background-color: var(--navy);
+  color: var(--ink-primary);
+  font-family: 'Inter', system-ui, sans-serif;
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+  overflow-x: hidden;
+}
+
+@layer components {
+  /* Skeuomorphic button — raised 3D */
+  .btn-primary {
+    @apply relative inline-flex items-center justify-center px-8 py-3 font-semibold text-white rounded-lg transition-all duration-150 select-none;
+    background: linear-gradient(135deg, #0080FF 0%, #0066FF 50%, #0052CC 100%);
+    box-shadow: 0 2px 0 rgba(255,255,255,0.15) inset,
+                0 -2px 0 rgba(0,0,0,0.4) inset,
+                0 4px 12px rgba(0,0,0,0.5),
+                0 0 20px rgba(0,102,255,0.3);
+    border: 1px solid rgba(0,128,255,0.4);
+  }
+  .btn-primary:hover {
+    background: linear-gradient(135deg, #1A8FFF 0%, #0075FF 50%, #0066FF 100%);
+    box-shadow: 0 2px 0 rgba(255,255,255,0.2) inset,
+                0 -2px 0 rgba(0,0,0,0.4) inset,
+                0 6px 20px rgba(0,0,0,0.6),
+                0 0 30px rgba(0,102,255,0.5),
+                0 0 50px rgba(0,102,255,0.2);
+    transform: translateY(-1px);
+  }
+  .btn-primary:active {
+    background: linear-gradient(135deg, #0052CC 0%, #0066FF 100%);
+    box-shadow: inset 0 3px 6px rgba(0,0,0,0.6),
+                inset 0 1px 3px rgba(0,0,0,0.8);
+    transform: translateY(1px);
+  }
+
+  /* Ghost button */
+  .btn-ghost {
+    @apply relative inline-flex items-center justify-center px-8 py-3 font-semibold rounded-lg transition-all duration-150 select-none;
+    color: var(--ink-secondary);
+    background: transparent;
+    border: 1px solid rgba(139,163,204,0.2);
+    box-shadow: 0 2px 0 rgba(255,255,255,0.04) inset,
+                0 -1px 0 rgba(0,0,0,0.3) inset,
+                0 2px 8px rgba(0,0,0,0.3);
+  }
+  .btn-ghost:hover {
+    color: var(--ink-primary);
+    border-color: rgba(0,102,255,0.4);
+    box-shadow: 0 2px 0 rgba(255,255,255,0.06) inset,
+                0 -1px 0 rgba(0,0,0,0.3) inset,
+                0 4px 12px rgba(0,0,0,0.4),
+                0 0 16px rgba(0,102,255,0.15);
+    transform: translateY(-1px);
+  }
+  .btn-ghost:active {
+    transform: translateY(0px);
+  }
+
+  /* Skeuomorphic card */
+  .card {
+    @apply rounded-xl p-6;
+    background: linear-gradient(145deg, #142848 0%, #0D1F3C 60%, #0A1628 100%);
+    border: 1px solid rgba(255,255,255,0.06);
+    box-shadow: 0 4px 16px rgba(0,0,0,0.5),
+                0 1px 4px rgba(0,0,0,0.7),
+                inset 0 1px 0 rgba(255,255,255,0.08);
+  }
+  .card:hover {
+    border-color: rgba(0,102,255,0.2);
+    box-shadow: 0 8px 32px rgba(0,0,0,0.6),
+                0 2px 8px rgba(0,0,0,0.8),
+                inset 0 1px 0 rgba(255,255,255,0.1),
+                0 0 20px rgba(0,102,255,0.1);
+    transform: translateY(-2px);
+    transition: all 0.2s ease;
+  }
+
+  /* Inset input */
+  .input-skeuo {
+    @apply w-full px-4 py-3 rounded-lg text-ink-primary placeholder-ink-muted outline-none transition-all duration-200;
+    background: #081220;
+    border: 1px solid rgba(255,255,255,0.06);
+    box-shadow: inset 0 2px 4px rgba(0,0,0,0.6),
+                inset 0 1px 2px rgba(0,0,0,0.8),
+                0 1px 0 rgba(255,255,255,0.04);
+    font-family: inherit;
+  }
+  .input-skeuo:focus {
+    border-color: rgba(0,102,255,0.5);
+    box-shadow: inset 0 2px 4px rgba(0,0,0,0.6),
+                inset 0 1px 2px rgba(0,0,0,0.8),
+                0 0 0 2px rgba(0,102,255,0.2),
+                0 0 12px rgba(0,102,255,0.15);
+  }
+
+  /* Section container */
+  .section-container {
+    @apply max-w-6xl mx-auto px-6 lg:px-8;
+  }
+
+  /* Divider */
+  .divider {
+    border: none;
+    height: 1px;
+    background: linear-gradient(90deg, transparent 0%, rgba(255,255,255,0.08) 50%, transparent 100%);
+  }
+}
+
+@layer utilities {
+  .text-gradient-blue {
+    background: linear-gradient(135deg, #60A5FA 0%, #0066FF 50%, #A78BFA 100%);
+    -webkit-background-clip: text;
+    -webkit-text-fill-color: transparent;
+    background-clip: text;
+  }
+
+  .bg-noise {
+    position: relative;
+  }
+  .bg-noise::before {
+    content: '';
+    position: absolute;
+    inset: 0;
+    background-image: url("data:image/svg+xml,%3Csvg viewBox='0 0 256 256' xmlns='http://www.w3.org/2000/svg'%3E%3Cfilter id='noise'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.9' numOctaves='4' stitchTiles='stitch'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23noise)' opacity='0.03'/%3E%3C/svg%3E");
+    pointer-events: none;
+    z-index: 0;
+  }
+}

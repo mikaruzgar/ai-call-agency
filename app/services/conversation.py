@@ -1,11 +1,21 @@
 import logging
+import time
 from dataclasses import dataclass, field
 
 logger = logging.getLogger(__name__)
 
-# In-memory conversation history keyed by Twilio CallSid.
-# Acceptable for MVP: calls are short-lived. Replace with Redis for multi-instance.
-_conversations: dict[str, list[dict]] = {}
+# In-memory conversation state keyed by Twilio CallSid.
+# Acceptable for single-instance deploys: calls are short-lived.
+# Replace with Redis for multi-worker or multi-instance deployments.
+
+# Maximum age of a state entry before it is eligible for eviction.
+# Twilio calls are capped at 4 hours; 6 hours is a safe upper bound.
+_STATE_TTL_SECONDS = 6 * 3600
+
+# How many new state entries trigger a sweep of stale entries.
+# Keeps memory bounded without a background thread.
+_GC_EVERY_N_INITS = 50
+_gc_counter = 0
 
 
 @dataclass
@@ -17,13 +27,29 @@ class ConversationState:
     handoff_triggered: bool = False
     lead_captured: bool = False
     history: list[dict] = field(default_factory=list)
+    created_at: float = field(default_factory=time.monotonic)
 
 
 _states: dict[str, ConversationState] = {}
 
 
+def _gc_stale_states() -> None:
+    """Evict states older than _STATE_TTL_SECONDS. Called periodically from init."""
+    cutoff = time.monotonic() - _STATE_TTL_SECONDS
+    stale = [sid for sid, s in _states.items() if s.created_at < cutoff]
+    for sid in stale:
+        logger.warning("GC: evicting stale state for call_sid=%s (no status callback received)", sid)
+        _states.pop(sid, None)
+
+
 def init_conversation(call_sid: str, client_id: str, greeting: str) -> ConversationState:
-    """Initialize state for a new call."""
+    """Initialize state for a new call. Periodically sweeps stale entries."""
+    global _gc_counter
+    _gc_counter += 1
+    if _gc_counter >= _GC_EVERY_N_INITS:
+        _gc_counter = 0
+        _gc_stale_states()
+
     state = ConversationState(call_sid=call_sid, client_id=client_id)
     _states[call_sid] = state
     logger.info("Conversation started: %s / client=%s", call_sid, client_id)

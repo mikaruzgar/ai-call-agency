@@ -23,13 +23,14 @@ def twiml_gather(
         speech_timeout="auto",
         action_on_empty_result=True,
     )
-    gather.say(say_text, voice=config.voice)
+    gather.say(say_text, voice=config.voice, language=config.language)
     response.append(gather)
 
     if reprompt:
         response.say(
-            "I didn't catch that. Goodbye.",
+            config.retry_message,
             voice=config.voice,
+            language=config.language,
         )
         response.hangup()
 
@@ -39,7 +40,7 @@ def twiml_gather(
 def twiml_say_and_hangup(config: ClientConfig, text: str) -> str:
     """Speak a final message and hang up."""
     response = VoiceResponse()
-    response.say(text, voice=config.voice)
+    response.say(text, voice=config.voice, language=config.language)
     response.hangup()
     return str(response)
 
@@ -50,14 +51,15 @@ def twiml_transfer(config: ClientConfig, pre_transfer_text: str) -> str:
     Falls back to goodbye message if no handoff number configured.
     """
     response = VoiceResponse()
-    response.say(pre_transfer_text, voice=config.voice)
+    response.say(pre_transfer_text, voice=config.voice, language=config.language)
 
     if config.handoff_number:
         response.dial(config.handoff_number)
     else:
         response.say(
-            "Our team is currently unavailable. We will follow up with you shortly.",
+            config.transfer_unavailable_message,
             voice=config.voice,
+            language=config.language,
         )
         response.hangup()
 

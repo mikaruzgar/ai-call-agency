@@ -45,8 +45,31 @@ def reload_client_config(client_id: str) -> ClientConfig | None:
     return load_client_config(client_id)
 
 
+_TURKISH_VOICE_INSTRUCTIONS = """
+
+ÖNEMLİ — Sesli Arama Kuralları (Türkçe):
+- Arayana her zaman doğal, konuşma dilinde Türkçe yanıt ver. response_text alanında asla İngilizce kullanma.
+- Her yanıtı en fazla 2 kısa cümle tut. Sesli aramada uzun metin okunması zordur.
+- Madde işareti, numaralı liste veya markdown biçimlendirmesi kullanma.
+- Her seferinde yalnızca bir soru sor.
+- Önemli bilgileri (ad, telefon numarası) tekrarlayarak doğrula.
+- Arayan anlaşılmaz konuşursa Türkçe tekrar etmesini iste: "Üzgünüm, anlayamadım. Tekrar söyler misiniz?"
+- Arayan müşteri temsilcisi isterse handoff intent'ini kullan.
+- Konuşma dilinde Türkçe kullan; resmi yazı dili değil."""
+
+_FORMAT_INSTRUCTION = """
+
+Always respond with valid JSON in exactly this shape:
+{
+  "response_text": "<what you say to the caller>",
+  "intent": "<faq|lead_capture|handoff|goodbye|unknown>",
+  "lead_data": {"name": "", "email": "", "reason": ""}
+}
+Do not include any text outside the JSON object."""
+
+
 def build_system_prompt(config: ClientConfig) -> str:
-    """Combine system prompt with FAQ context."""
+    """Combine system prompt with FAQ context and language-specific voice instructions."""
     faq_block = ""
     if config.faqs:
         lines = ["Known FAQs (answer these directly):"]
@@ -59,14 +82,15 @@ def build_system_prompt(config: ClientConfig) -> str:
         f"\n\nWhen capturing a lead, extract these fields if mentioned: {fields}."
     )
 
-    format_instruction = """
+    # Language-specific voice-call instructions
+    voice_instructions = (
+        _TURKISH_VOICE_INSTRUCTIONS if config.language == "tr-TR" else ""
+    )
 
-Always respond with valid JSON in exactly this shape:
-{
-  "response_text": "<what you say to the caller>",
-  "intent": "<faq|lead_capture|handoff|goodbye|unknown>",
-  "lead_data": {"name": "", "email": "", "reason": ""}
-}
-Do not include any text outside the JSON object."""
-
-    return config.system_prompt + faq_block + capture_instruction + format_instruction
+    return (
+        config.system_prompt
+        + faq_block
+        + capture_instruction
+        + voice_instructions
+        + _FORMAT_INSTRUCTION
+    )

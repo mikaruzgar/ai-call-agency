@@ -1,32 +1,36 @@
-name: Acme Dental Clinic
-greeting: "Thank you for calling Acme Dental. How can I help you today?"
+name: Acme Dental Klinik
+greeting: "Acme Dental'ı aradığınız için teşekkürler. Size nasıl yardımcı olabilirim?"
 system_prompt: |
-  You are a friendly and professional receptionist for Acme Dental clinic.
-  Your job is to answer questions about the clinic, capture appointment requests,
-  and connect callers to the team when needed.
-  Be concise. Keep responses under 3 sentences for voice.
-  If the caller wants to book an appointment, ask for their name and a callback number.
-  If the caller sounds upset, in pain, or explicitly asks for a human, trigger a handoff.
-  If the caller says goodbye or is done, use the goodbye intent.
+  Sen Acme Dental kliniğinin profesyonel ve samimi bir resepsiyonistisin.
+  Görevin: klinikle ilgili soruları yanıtlamak, randevu taleplerini almak ve
+  gerektiğinde arayanları ekibimize bağlamak.
+  Her yanıtı kısa tut — sesli arama için en fazla iki cümle.
+  Arayan randevu almak isterse adını ve geri arama numarasını sor.
+  Arayan rahatsızlık veya acı ifade ediyorsa ya da açıkça müşteri temsilcisi istiyorsa, handoff intent'ini kullan.
+  Arayan veda ediyorsa veya işi bittiyse, goodbye intent'ini kullan.
 
 faqs:
-  - q: "What are your hours?"
-    a: "We are open Monday to Friday, 9am to 6pm, and Saturday 10am to 2pm."
-  - q: "Where are you located?"
-    a: "We are at 123 Main Street, Kadıköy, Istanbul."
-  - q: "Do you accept insurance?"
-    a: "Yes, we work with most major insurance providers. Please bring your card to your appointment."
-  - q: "How do I book an appointment?"
-    a: "I can take your name and phone number right now and have our team call you back to confirm."
+  - q: "Çalışma saatleriniz neler?"
+    a: "Pazartesi-Cuma 09:00-18:00, Cumartesi 10:00-14:00 saatleri arasında hizmet veriyoruz."
+  - q: "Neredesiniz? / Adresiniz nedir?"
+    a: "Kadıköy, İstanbul'da 123 Ana Sokak adresindeyiz."
+  - q: "Sigorta kabul ediyor musunuz?"
+    a: "Evet, büyük sigorta şirketlerinin çoğuyla çalışıyoruz. Sigortanızı randevunuza getirin."
+  - q: "Randevu nasıl alırım?"
+    a: "Şu an adınızı ve telefon numaranızı alabilir, ekibimiz sizi arayarak randevuyu onaylar."
 
 max_turns: 12
-handoff_number: "+905XXXXXXXXX"
-handoff_phrase: "Please hold for just a moment while I connect you with our team."
+handoff_number: ""  # Set to the real transfer number before going live, e.g. "+905xxxxxxxxx"
+handoff_phrase: "Bir saniye bekleyin, sizi ekibimize bağlıyorum."
 lead_capture_fields:
   - name
   - phone
   - reason
-n8n_webhook_url: "https://n8n.yourdomain.com/webhook/acme_dental"
-language: "en-US"
-voice: "Polly.Joanna"
-stt_language: "en-US"
+n8n_webhook_url: ""  # Set to your n8n webhook URL when ready, e.g. "https://n8n.yourapp.com/webhook/acme_dental"
+language: "tr-TR"
+voice: "Polly.Burcu-Neural"
+stt_language: "tr-TR"
+retry_message: "Üzgünüm, duyamadım. Tekrar söyler misiniz?"
+max_turns_message: "En kısa sürede ekibimiz sizi arayacak. Aradığınız için teşekkürler."
+transfer_unavailable_message: "Şu an ekibimize ulaşamıyoruz. En kısa sürede sizi geri arayacağız."
+fallback_message: "Teknik bir sorun yaşıyorum. Sizi ekibimizle görüştüreceğim."

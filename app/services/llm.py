@@ -10,14 +10,18 @@ logger = logging.getLogger(__name__)
 
 _client: anthropic.AsyncAnthropic | None = None
 
-FALLBACK_RESPONSE = LLMResponse(
-    response_text=(
-        "I'm sorry, I'm having a technical issue right now. "
-        "Let me connect you with someone from our team."
-    ),
-    intent="handoff",
-    lead_data={},
+_DEFAULT_FALLBACK_TEXT = (
+    "I'm sorry, I'm having a technical issue right now. "
+    "Let me connect you with someone from our team."
 )
+
+
+def _make_fallback(text: str | None = None) -> LLMResponse:
+    return LLMResponse(
+        response_text=text or _DEFAULT_FALLBACK_TEXT,
+        intent="handoff",
+        lead_data={},
+    )
 
 # Guard against runaway LLM output bloating TTS
 MAX_RESPONSE_CHARS = 800
@@ -36,6 +40,7 @@ async def get_llm_response(
     history: list[dict],
     call_sid: str = "",
     client_id: str = "",
+    fallback_text: str | None = None,
 ) -> LLMResponse:
     """
     Send conversation history to Claude and return a validated LLMResponse.
@@ -64,13 +69,13 @@ async def get_llm_response(
             )
     except TimeoutError:
         logger.error("%s LLM timeout after %ds — using fallback", log_ctx, settings.llm_timeout)
-        return FALLBACK_RESPONSE
+        return _make_fallback(fallback_text)
     except anthropic.APIStatusError as exc:
         logger.error("%s Anthropic API error %d: %s — using fallback", log_ctx, exc.status_code, exc.message)
-        return FALLBACK_RESPONSE
+        return _make_fallback(fallback_text)
     except Exception as exc:
         logger.exception("%s LLM call failed: %s — using fallback", log_ctx, exc)
-        return FALLBACK_RESPONSE
+        return _make_fallback(fallback_text)
 
     # Extract text from the first content block
     raw = ""
@@ -79,13 +84,13 @@ async def get_llm_response(
 
     if not raw:
         logger.error("%s LLM returned empty content — using fallback", log_ctx)
-        return FALLBACK_RESPONSE
+        return _make_fallback(fallback_text)
 
     parsed = parse_llm_response(raw)
 
     if parsed is None:
         logger.error("%s LLM response failed validation. raw=%s", log_ctx, raw[:500])
-        return FALLBACK_RESPONSE
+        return _make_fallback(fallback_text)
 
     if len(parsed.response_text) > MAX_RESPONSE_CHARS:
         logger.warning(

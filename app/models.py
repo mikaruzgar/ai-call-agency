@@ -1,7 +1,7 @@
 import uuid
 from datetime import datetime, timezone
 
-from sqlalchemy import Boolean, DateTime, ForeignKey, Integer, String, Text
+from sqlalchemy import Boolean, DateTime, ForeignKey, Index, Integer, String, Text
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, relationship
 
 
@@ -18,21 +18,31 @@ class Base(DeclarativeBase):
 
 
 class Client(Base):
+    """
+    Reserved for future use (admin dashboard, multi-tenant management).
+    Not used by the call flow — client configs are loaded from YAML files.
+    Not referenced by Call to avoid FK violations during YAML-driven onboarding.
+    """
     __tablename__ = "clients"
 
-    id: Mapped[str] = mapped_column(String, primary_key=True)  # e.g. "acme_dental"
+    id: Mapped[str] = mapped_column(String, primary_key=True)  # matches YAML filename
     name: Mapped[str] = mapped_column(String, nullable=False)
     phone_number: Mapped[str] = mapped_column(String, nullable=False)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
 
-    calls: Mapped[list["Call"]] = relationship(back_populates="client")
-
 
 class Call(Base):
     __tablename__ = "calls"
+    # client_id is a plain string (YAML config key), not a FK.
+    # Removing the FK prevents PostgreSQL violations when clients are
+    # onboarded via YAML without a matching row in the clients table.
+    __table_args__ = (
+        Index("ix_calls_client_id", "client_id"),
+        Index("ix_calls_started_at", "started_at"),
+    )
 
     id: Mapped[str] = mapped_column(String, primary_key=True, default=new_uuid)
-    client_id: Mapped[str] = mapped_column(ForeignKey("clients.id"), nullable=False)
+    client_id: Mapped[str] = mapped_column(String, nullable=False)
     twilio_call_sid: Mapped[str] = mapped_column(String, unique=True, nullable=False)
     caller_number: Mapped[str] = mapped_column(String, nullable=False)
     # active | completed | transferred | failed
@@ -43,7 +53,6 @@ class Call(Base):
     started_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
     ended_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
 
-    client: Mapped["Client"] = relationship(back_populates="calls")
     turns: Mapped[list["Turn"]] = relationship(back_populates="call", order_by="Turn.turn_index")
     leads: Mapped[list["Lead"]] = relationship(back_populates="call")
 

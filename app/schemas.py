@@ -65,6 +65,23 @@ def parse_llm_response(raw: str) -> LLMResponse | None:
         return None
 
 
+# ── Noor chat proxy ───────────────────────────────────────────────────────────
+
+class NoorChatMessage(BaseModel):
+    role: str  # 'user' | 'assistant'
+    content: str
+
+
+class NoorChatRequest(BaseModel):
+    messages: list[NoorChatMessage]
+    client_id: str = ""  # device UUID for rate-limiting (not stored)
+
+
+class NoorChatResponse(BaseModel):
+    content: str | None = None
+    error: str | None = None
+
+
 # ── Per-client config schema ──────────────────────────────────────────────────
 
 class FAQEntry(BaseModel):
@@ -86,3 +103,16 @@ class ClientConfig(BaseModel):
     language: str = "en-US"
     voice: str = "Polly.Joanna"
     stt_language: str = "en-US"
+    # Configurable in-call messages — override per client in YAML
+    retry_message: str = "I'm sorry, I didn't catch that. Could you repeat?"
+    max_turns_message: str = (
+        "I'll have someone from our team follow up with you shortly. "
+        "Thank you for calling."
+    )
+    transfer_unavailable_message: str = (
+        "Our team is currently unavailable. We will follow up with you shortly."
+    )
+    fallback_message: str = (
+        "I'm sorry, I'm having a technical issue right now. "
+        "Let me connect you with someone from our team."
+    )
